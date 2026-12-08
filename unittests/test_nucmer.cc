@@ -100,4 +100,55 @@ TEST(Nucmer, LongSequences) {
 
 } // Nucmer.LongSequences
 
+TEST(Nucmer, AnchorsFromBothStrands) {
+  const std::string reference = sequence(1200);
+  std::string reverse = reference.substr(800, 120);
+  mummer::nucmer::reverse_complement(reverse);
+  const std::string query = reference.substr(100, 120) + std::string(200, 'n') + reverse;
+  mummer::nucmer::Options options;
+  options.noextend();
+
+  const auto check = [](const std::vector<mummer::postnuc::Alignment>& alignments) {
+    ASSERT_EQ(2u, alignments.size());
+    for(const auto& alignment : alignments) {
+      if(alignment.dirB == mummer::postnuc::FORWARD_CHAR) {
+        EXPECT_EQ(101, alignment.sA);
+        EXPECT_EQ(220, alignment.eA);
+      } else {
+        EXPECT_EQ(mummer::postnuc::REVERSE_CHAR, alignment.dirB);
+        EXPECT_EQ(801, alignment.sA);
+        EXPECT_EQ(920, alignment.eA);
+      }
+    }
+    EXPECT_NE(alignments[0].dirB, alignments[1].dirB);
+  };
+
+  check(mummer::nucmer::align_sequences(reference, query, options));
+
+  std::istringstream refstream(">ref\n" + reference);
+  mummer::nucmer::FileAligner aligner(refstream, options);
+  int callbacks = 0;
+  aligner.align_long_sequences(mummer::nucmer::FastaRecordSeq(query, "query"),
+      [&](std::vector<mummer::postnuc::Alignment>&& alignments, const mummer::nucmer::FastaRecordPtr&,
+          const mummer::nucmer::FastaRecordSeq&) {
+        ++callbacks;
+        check(alignments);
+      });
+  EXPECT_EQ(1, callbacks);
+}
+
+TEST(Nucmer, ClusterOnlyAllocatesSetsForFilteredAnchors) {
+  using namespace mummer::mgaps;
+  ClusterMatches clusterer(5, 90, 20, 0.12, false);
+  std::vector<Match_t> matches{{}, {100, 100, 40}, {105, 105, 40}, {400, 400, 50}};
+  UnionFind sets;
+  std::vector<long> lengths;
+  clusterer.Cluster_each(matches.data(), sets, matches.size() - 1, [&](const cluster_type& cluster) {
+    ASSERT_EQ(1u, cluster.size());
+    lengths.push_back(cluster[0].Len);
+  });
+  EXPECT_EQ(3u, sets.m_UF.size());
+  EXPECT_EQ((std::vector<long>{45, 50}), lengths);
+}
+
 } // empty namespace

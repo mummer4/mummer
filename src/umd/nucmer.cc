@@ -65,7 +65,7 @@ void replace_n_random_letter(std::string& s) {
 
 
 void SequenceAligner::align(const char* query, size_t query_len, std::vector<postnuc::Alignment>& alignments) {
-  std::vector<mgaps::Match_t>        fwd_matches(1), bwd_matches(1);
+  std::vector<mgaps::Match_t>        matches(1);
   FastaRecordSeq                     Query(query, query_len);
   std::vector<synteny_type>          syntenys;
   syntenys.push_back(&Ref);
@@ -82,28 +82,25 @@ void SequenceAligner::align(const char* query, size_t query_len, std::vector<pos
     }
     synteny.clusters.push_back(std::move(cl));
   };
-  if(options.orientation & FORWARD) {
-    auto append_matches = [&](const mummer::match_t& m) { fwd_matches.push_back({ m.ref + 1, m.query + 1, m.len }); };
+  auto cluster_matches = [&](const char* sequence, size_t length, char direction) {
+    matches.resize(1);
+    auto append_match = [&](const mummer::match_t& m) { matches.emplace_back(m.ref + 1, m.query + 1, m.len); };
     switch(options.match) {
-    case MUM: sa.findMUM_each(query, query_len, options.min_len, false, append_matches); break;
-    case MUMREFERENCE: sa.findMAM_each(query, query_len, options.min_len, false, append_matches); break;
-    case MAXMATCH: sa.findMEM_each(query, query_len, options.min_len, false, append_matches); break;
+    case MUM: sa.findMUM_each(sequence, length, options.min_len, false, append_match); break;
+    case MUMREFERENCE: sa.findMAM_each(sequence, length, options.min_len, false, append_match); break;
+    case MAXMATCH: sa.findMEM_each(sequence, length, options.min_len, false, append_match); break;
     }
-    cluster_dir = postnuc::FORWARD_CHAR;
-    clusterer.Cluster_each(fwd_matches.data(), UF, fwd_matches.size() - 1, append_cluster);
-  }
+    cluster_dir = direction;
+    clusterer.Cluster_each(matches.data(), UF, matches.size() - 1, append_cluster);
+  };
+
+  if(options.orientation & FORWARD)
+    cluster_matches(query, query_len, postnuc::FORWARD_CHAR);
 
   if(options.orientation & REVERSE) {
     std::string rquery(query, query_len);
     reverse_complement(rquery);
-    auto append_matches = [&](const mummer::match_t& m) { bwd_matches.push_back({ m.ref + 1, m.query + 1, m.len }); };
-    switch(options.match) {
-    case MUM: sa.findMUM_each(rquery.c_str(), query_len, options.min_len, false, append_matches); break;
-    case MUMREFERENCE: sa.findMAM_each(rquery.c_str(), query_len, options.min_len, false, append_matches); break;
-    case MAXMATCH: sa.findMEM_each(rquery.c_str(), query_len, options.min_len, false, append_matches); break;
-    }
-    cluster_dir = postnuc::REVERSE_CHAR;
-    clusterer.Cluster_each(bwd_matches.data(), UF, bwd_matches.size() - 1, append_cluster);
+    cluster_matches(rquery.c_str(), rquery.size(), postnuc::REVERSE_CHAR);
   }
 
   merger.processSyntenys_each(syntenys, Query,
