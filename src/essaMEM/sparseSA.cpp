@@ -250,6 +250,15 @@ bool vector_32_48::save(std::ostream&& os) const {
   os.write((const char*)&is_small, sizeof(is_small));
   if(is_small) {
     os.write((const char*)small.data(), size * sizeof(int));
+  } else if(uses_unsigned_offsets()) {
+    // Keep the original on-disk wide format, including its zero high words.
+    os.write((const char*)unsigned_offsets.get(), size * sizeof(uint32_t));
+    const uint16_t high_words[4096] = {};
+    for(size_t remaining = size; remaining != 0 && os; ) {
+      const size_t count = std::min(remaining, sizeof(high_words) / sizeof(high_words[0]));
+      os.write((const char*)high_words, count * sizeof(high_words[0]));
+      remaining -= count;
+    }
   } else {
     os.write((const char*)large.m_base32, size * sizeof(uint32_t));
     os.write((const char*)large.m_base16, size * sizeof(uint16_t));
@@ -257,14 +266,27 @@ bool vector_32_48::save(std::ostream&& os) const {
   return os.good();
 }
 
-bool vector_32_48::load(std::istream&& is) {
+bool vector_32_48::load(std::istream&& is, bool allow_unsigned) {
   size_t        size;
-  size_t        is_small;
-  is.read((char*)&size, sizeof(size));
-  is.read((char*)&is_small, sizeof(is_small));
-  resize(size, !is_small);
-  if(is_small) {
+  size_t        stored_small;
+  if(!is.read((char*)&size, sizeof(size)) || !is.read((char*)&stored_small, sizeof(stored_small)))
+    return false;
+  if(stored_small > 1 || (stored_small && size >= (uint64_t{1} << 31)))
+    return false;
+  resize(size, !stored_small, allow_unsigned);
+  if(stored_small) {
     is.read((char*)small.data(), size * sizeof(int));
+  } else if(uses_unsigned_offsets()) {
+    if(!is.read((char*)unsigned_offsets.get(), size * sizeof(uint32_t)))
+      return false;
+    uint16_t high_words[4096];
+    for(size_t remaining = size; remaining != 0; ) {
+      const size_t count = std::min(remaining, sizeof(high_words) / sizeof(high_words[0]));
+      if(!is.read((char*)high_words, count * sizeof(high_words[0]))
+         || std::any_of(high_words, high_words + count, [](uint16_t word) { return word != 0; }))
+        return false;
+      remaining -= count;
+    }
   } else {
     is.read((char*)large.m_base32, size * sizeof(uint32_t));
     is.read((char*)large.m_base16, size * sizeof(uint16_t));
@@ -424,13 +446,13 @@ bool sparseSA::load(const std::string &prefix) {
   if(!sparseSA_aux::load(prefix + ".aux"))
     return false;
   //read sa
-  if(!SA.load(prefix + ".sa"))
+  if(!SA.load(prefix + ".sa", true))
     return false;
   //read LCP
   LCP.sa = &SA;
   if(!LCP.load(prefix + ".lcp"))
     return false;
-  if(hasSufLink && !ISA.load(prefix + ".isa")) //read ISA if nec
+  if(hasSufLink && !ISA.load(prefix + ".isa", true))
     return false;
   if(hasChild){ //read child if nec
     const std::string child = prefix + ".child";
@@ -487,16 +509,17 @@ void sparseSA::construct(bool off48){
     }
     else {
       SA.resize(N, off48);
-      ISA.resize(N, off48);
-      if(SA.is_small) {
-        compactsufsort::create((const unsigned char*)(S + 0), (int*)SA.small.data(), N);
-//#pragma omp parallel for
-        for(long i = 0; i < N; ++i) { ISA.small[SA.small[i]] = i; }
-      } else {
-        compactsufsort::create((const unsigned char*)(S + 0), SA.large.begin(), N);
-//#pragma omp parallel for
-        for(long i = 0; i < N; ++i) { ISA.large[SA.large[i]] = i; }
-      }
+      const auto sequence = reinterpret_cast<const unsigned char*>(S + 0);
+      const auto result = SA.is_small
+        ? compactsufsort::create(sequence, SA.small.data(), N)
+        : compactsufsort::create(sequence, SA.large.begin(), N);
+      if(result != 0)
+        throw std::runtime_error("Unable to construct the suffix array");
+      SA.compact_sorted_offsets();
+
+      ISA.resize(N, off48, true);
+      for(long i = 0; i < N; ++i)
+        ISA.set(SA[i], i);
     }
 
     LCP.resize(N/K);

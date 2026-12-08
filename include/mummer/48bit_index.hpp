@@ -6,6 +6,7 @@
 #endif
 
 #include <cstdint>
+#include <memory>
 #include "48bit_iterator.hpp"
 
 template<typename IDX>
@@ -19,11 +20,7 @@ struct fortyeight_index {
     , m_base32(nullptr)
     , m_base16(nullptr)
   { }
-  fortyeight_index(size_t s)
-    : m_size(s)
-    , m_base32(new uint32_t[(s * 3 + 1) / 2 + 3])
-    , m_base16((uint16_t*)(m_base32 + s))
-  { }
+  fortyeight_index(size_t s) : fortyeight_index() { resize(s); }
   fortyeight_index(fortyeight_index&& rhs)
     : m_size(rhs.m_size)
     , m_base32(rhs.m_base32)
@@ -37,17 +34,31 @@ struct fortyeight_index {
 
   // Discard all data
   void resize(size_t s) {
-    delete [] m_base32;
+    clear();
+    std::unique_ptr<uint32_t[]> low_words(new uint32_t[s]);
+    m_base16 = new uint16_t[s];
+    m_base32 = low_words.release();
     m_size   = s;
-    m_base32 = new uint32_t[(s * 3 + 1) / 2 + 3];
-    m_base16 = (uint16_t*)(m_base32 + s);
+  }
+
+  std::unique_ptr<uint32_t[]> release_low_words() {
+    std::unique_ptr<uint32_t[]> low_words(m_base32);
+    m_base32 = nullptr;
+    clear();
+    return low_words;
+  }
+
+  void clear() {
+    delete [] m_base32;
+    delete [] m_base16;
+    m_size   = 0;
+    m_base32 = nullptr;
+    m_base16 = nullptr;
   }
 
   size_t size() const { return m_size; }
 
-  ~fortyeight_index() {
-    delete [] m_base32;
-  }
+  ~fortyeight_index() { clear(); }
 
   typedef fortyeight_iterator<IDX>       iterator;
   typedef const_fortyeight_iterator<IDX> const_iterator;

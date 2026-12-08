@@ -7,6 +7,8 @@
 #include <iostream>
 #include <algorithm>
 #include <limits>
+#include <memory>
+#include <stdexcept>
 #include <type_traits>
 #include <limits.h>
 #include <cstring>
@@ -48,23 +50,73 @@ static const unsigned int BITADD[256] = {
   UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX,//240-249
   UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX };//250-255
 
-// Either a vector of 32-bits offsets, or 48-bits.
+// Sorting uses signed 32- or 48-bit offsets. Final positions and inverse
+// ranks can use the full range of an unsigned 32-bit integer.
 struct vector_32_48 {
+private:
+  std::unique_ptr<uint32_t[]> unsigned_offsets;
+  size_t unsigned_size = 0;
+
+public:
   std::vector<int>          small; // Suffix array.
   fortyeight_index<int64_t> large;
-  bool is_small;
-  void resize(size_t N, bool force_large = false) {
-    is_small = !force_large && (N < ((size_t)1 << 31));
+  bool is_small = true;
+
+  static bool fits_unsigned_offsets(size_t count) {
+    return count == 0 || count - 1 <= std::numeric_limits<uint32_t>::max();
+  }
+  bool uses_unsigned_offsets() const { return static_cast<bool>(unsigned_offsets); }
+
+  void resize(size_t N, bool force_large = false, bool allow_unsigned = false) {
+    is_small = !force_large && N < (uint64_t{1} << 31);
+    const bool use_unsigned = !is_small && allow_unsigned && fits_unsigned_offsets(N) && N != 0;
+    if(!is_small)
+      std::vector<int>().swap(small);
+    if(!use_unsigned || unsigned_size != N) {
+      unsigned_offsets.reset();
+      unsigned_size = 0;
+    }
+    if(is_small || use_unsigned)
+      large.clear();
+
     if(is_small)
       small.resize(N);
-    else
+    else if(use_unsigned) {
+      if(!unsigned_offsets)
+        unsigned_offsets.reset(new uint32_t[N]);
+      unsigned_size = N;
+    } else
       large.resize(N);
   }
+
+  void compact_sorted_offsets() {
+    const size_t count = large.size();
+    if(is_small || count == 0 || !fits_unsigned_offsets(count))
+      return;
+    if(std::any_of(large.m_base16, large.m_base16 + count, [](uint16_t word) { return word != 0; }))
+      return;
+    // Keep the existing low words. The high words have their own allocation.
+    unsigned_offsets = large.release_low_words();
+    unsigned_size = count;
+  }
+
   size_t size() const {
-    return is_small ? small.size() : large.size();
+    if(is_small) return small.size();
+    if(uses_unsigned_offsets()) return unsigned_size;
+    return large.size();
   }
   long operator[](size_t i) const {
-    return is_small ? small[i] : large[i];
+    if(is_small) return small[i];
+    if(uses_unsigned_offsets()) return unsigned_offsets[i];
+    return large[i];
+  }
+  void set(size_t i, long rank) {
+    if(is_small)
+      small[i] = rank;
+    else if(uses_unsigned_offsets())
+      unsigned_offsets[i] = rank;
+    else
+      large[i] = rank;
   }
 
   vector_32_48() = default;
@@ -74,8 +126,10 @@ struct vector_32_48 {
 
   bool save(std::ostream&& os) const;
   inline bool save(const std::string& path) const { return save(std::ofstream(path)); }
-  bool load(std::istream&& is);
-  inline bool load(const std::string& path) { return load(std::ifstream(path)); }
+  bool load(std::istream&& is, bool allow_unsigned = false);
+  inline bool load(const std::string& path, bool allow_unsigned = false) {
+    return load(std::ifstream(path), allow_unsigned);
+  }
 };
 
 
@@ -311,7 +365,8 @@ struct sparseSA : sparseSA_aux {
     : S(S_, Slen, 1)
     , LCP(SA)
   {
-    load(prefix);
+    if(!load(prefix))
+      throw std::runtime_error("Unable to load suffix index from '" + prefix + "'");
     S.set_k(K);
   }
   sparseSA(const std::string& S_, const std::string& prefix)
