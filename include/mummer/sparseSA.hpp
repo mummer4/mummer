@@ -138,6 +138,18 @@ struct vec_uchar {
   inline void set(size_t idx, large_type v) {
     set(idx, v, M);
   }
+  // When visiting positions in reference order, record only the start of each
+  // run of long LCPs with the same end position.
+  void set_in_reference_order(size_t rank, size_t position, large_type length,
+                              bool continues_run) {
+    if(length < max) {
+      vec[rank] = length;
+    } else {
+      vec[rank] = max;
+      if(!continues_run)
+        M.emplace_back(position, length);
+    }
+  }
   // Once all the values are set, call init. This will assure the
   // values >= 255 are sorted by index for fast retrieval. The values
   // are compacted into ranges.

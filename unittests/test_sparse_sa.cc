@@ -61,6 +61,28 @@ void compareSA(const mummer::mummer::sparseSA& sa, const mummer::mummer::sparseS
 
 class SparseSATest : public ::testing::TestWithParam<bool> { };
 
+TEST_P(SparseSATest, CompactLongLcpRanges) {
+  const std::string seq = std::string(256, 'A') + "TC" + std::string(256, 'A')
+    + "TG" + std::string(280, 'C') + "T" + std::string(280, 'C');
+  auto sa = mummer::mummer::sparseSA::create_auto(seq.c_str(), seq.size(), 20, true, 1, GetParam());
+  mummer::mummer::vec_uchar expected(sa.SA);
+  for(long rank = 1; rank < sa.N; ++rank) {
+    const long current = sa.SA[rank];
+    const long previous = sa.SA[rank - 1];
+    unsigned int length = 0;
+    while(current + length < sa.N && previous + length < sa.N
+          && sa.S[current + length] == sa.S[previous + length])
+      ++length;
+    expected.set(rank, length);
+    EXPECT_EQ(length, sa.LCP[rank]);
+  }
+  expected.init();
+
+  ASSERT_GT(expected.M.size(), 1u);
+  EXPECT_EQ(expected.vec, sa.LCP.vec);
+  EXPECT_EQ(expected.M, sa.LCP.M);
+}
+
 TEST_P(SparseSATest, SaveLoad) {
   SCOPED_TRACE(::testing::Message() << (GetParam() ? "Large" : "Small") << " SA");
   const std::string seq = sequence(10000);

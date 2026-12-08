@@ -127,8 +127,11 @@ int main(int argc, char *argv[]) {
 
   const size_t batch_size = args.batch_given ? args.batch_arg : std::numeric_limits<size_t>::max();
   do {
-    if(!args.load_given)
+    if(!args.load_given) {
+      // Release the previous batch before allocating its replacement.
+      aligner.reset();
       aligner.reset(new mummer::nucmer::FileAligner(reference, batch_size,  opts));
+    }
 
     if(args.sam_long_given || args.sam_short_given) { // Finish SAM header: ref sequence + program
       if(!args.batch_given) { // Batch is not compatible with SAM header
