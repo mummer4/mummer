@@ -407,7 +407,7 @@ void FileAligner::align_file(const char* query_path, AlignmentOut alignments, un
 template<typename Parser, typename AlignmentOut>
 void FileAligner::thread_align_file(Parser& parser, AlignmentOut alignments) const {
   typedef postnuc::Synteny<FastaRecordPtr> synteny_type;
-  std::vector<mgaps::Match_t>       fwd_matches(1), bwd_matches(1);
+  std::vector<mgaps::Match_t>       matches(1);
   std::vector<synteny_type>         syntenys;
   std::forward_list<FastaRecordPtr> records;
   FastaRecordSeq                    Query("");
@@ -451,6 +451,18 @@ void FileAligner::thread_align_file(Parser& parser, AlignmentOut alignments) con
     }
   };
 
+  auto cluster_matches = [&](const char* sequence, size_t length, char direction) {
+    matches.resize(1); // Clustering uses one-based indices.
+    auto append_match = [&](const mummer::match_t& m) { matches.emplace_back(m.ref + 1, m.query + 1, m.len); };
+    switch(m_options.match) {
+    case MUM: m_sa.findMUM_each(sequence, length, m_options.min_len, false, append_match); break;
+    case MUMREFERENCE: m_sa.findMAM_each(sequence, length, m_options.min_len, false, append_match); break;
+    case MAXMATCH: m_sa.findMEM_each(sequence, length, m_options.min_len, false, append_match); break;
+    }
+    cluster_dir = direction;
+    m_clusterer.Cluster_each(matches.data(), UF, matches.size() - 1, append_cluster);
+  };
+
   while(true) {
     typename Parser::job j(parser);
     if(j.is_empty()) break;
@@ -462,37 +474,16 @@ void FileAligner::thread_align_file(Parser& parser, AlignmentOut alignments) con
       if(space != std::string::npos)
         j->data[i].header[space] = '\0';
       Query = FastaRecordSeq(j->data[i].seq.c_str(), j->data[i].seq.length(), j->data[i].header.c_str());
-      fwd_matches.resize(1);
-      bwd_matches.resize(1);
       syntenys.clear();
       records.clear();
-      assert(fwd_matches.size() == 1);
-      assert(bwd_matches.size() == 1);
       assert(syntenys.empty());
-      if(m_options.orientation & FORWARD) {
-        auto append_matches = [&](const mummer::match_t& m) { fwd_matches.push_back({ m.ref + 1, m.query + 1, m.len }); };
-        switch(m_options.match) {
-        case MUM: m_sa.findMUM_each(Query.seq() + 1, Query.len(), m_options.min_len, false, append_matches); break;
-        case MUMREFERENCE: m_sa.findMAM_each(Query.seq() + 1, Query.len(), m_options.min_len, false, append_matches); break;
-        case MAXMATCH: m_sa.findMEM_each(Query.seq() + 1, Query.len(), m_options.min_len, false, append_matches); break;
-        }
-        cluster_dir = postnuc::FORWARD_CHAR;
-        m_clusterer.Cluster_each(fwd_matches.data(), UF, fwd_matches.size() - 1, append_cluster);
-      }
+      if(m_options.orientation & FORWARD)
+        cluster_matches(Query.seq() + 1, Query.len(), postnuc::FORWARD_CHAR);
 
       if(m_options.orientation & REVERSE) {
         std::string rquery(Query.seq() + 1, Query.len());
         reverse_complement(rquery);
-        auto append_matches = [&](const mummer::match_t& m) {
-          bwd_matches.push_back({ m.ref + 1, m.query + 1, m.len });
-        };
-        switch(m_options.match) {
-        case MUM: m_sa.findMUM_each(rquery, m_options.min_len, false, append_matches); break;
-        case MUMREFERENCE: m_sa.findMAM_each(rquery, m_options.min_len, false, append_matches); break;
-        case MAXMATCH: m_sa.findMEM_each(rquery, m_options.min_len, false, append_matches); break;
-        }
-        cluster_dir = postnuc::REVERSE_CHAR;
-        m_clusterer.Cluster_each(bwd_matches.data(), UF, bwd_matches.size() - 1, append_cluster);
+        cluster_matches(rquery.c_str(), rquery.size(), postnuc::REVERSE_CHAR);
       }
       merger.processSyntenys_each(syntenys, Query, alignments);
     }
@@ -506,7 +497,7 @@ void FileAligner::align_long_sequences(const FastaRecordSeq& query, AlignmentOut
   typedef mt_skip_list::set<FastaRecordPtr> record_container;
   typedef mt_skip_list::set<synteny_type>   synteny_container;
 
-  std::vector<mgaps::Match_t>       fwd_matches(1), bwd_matches(1);
+  std::vector<mgaps::Match_t>       matches(1);
   record_container                  records;
   synteny_container                 syntenys;
   char                              cluster_dir;
@@ -544,35 +535,25 @@ void FileAligner::align_long_sequences(const FastaRecordSeq& query, AlignmentOut
     }
   };
 
-  fwd_matches.resize(1);
-  bwd_matches.resize(1);
-  syntenys.clear();
-  records.clear();
-
-  if(m_options.orientation & FORWARD) {
-    auto append_matches = [&](const mummer::match_t& m) { fwd_matches.push_back({ m.ref + 1, m.query + 1, m.len }); };
+  auto cluster_matches = [&](const char* sequence, size_t length, char direction) {
+    matches.resize(1);
+    auto append_match = [&](const mummer::match_t& m) { matches.emplace_back(m.ref + 1, m.query + 1, m.len); };
     switch(m_options.match) {
-    case MUM: m_sa.findMUM_each(query.seq() + 1, query.len(), m_options.min_len, false, append_matches); break;
-    case MUMREFERENCE: m_sa.findMAM_each(query.seq() + 1, query.len(), m_options.min_len, false, append_matches); break;
-    case MAXMATCH: m_sa.findMEM_each(query.seq() + 1, query.len(), m_options.min_len, false, append_matches); break;
+    case MUM: m_sa.findMUM_each(sequence, length, m_options.min_len, false, append_match); break;
+    case MUMREFERENCE: m_sa.findMAM_each(sequence, length, m_options.min_len, false, append_match); break;
+    case MAXMATCH: m_sa.findMEM_each(sequence, length, m_options.min_len, false, append_match); break;
     }
-    cluster_dir = postnuc::FORWARD_CHAR;
-    m_clusterer.Cluster_each_long(fwd_matches.data(), fwd_matches.size() - 1, append_cluster);
-  }
+    cluster_dir = direction;
+    m_clusterer.Cluster_each_long(matches.data(), matches.size() - 1, append_cluster);
+  };
+
+  if(m_options.orientation & FORWARD)
+    cluster_matches(query.seq() + 1, query.len(), postnuc::FORWARD_CHAR);
 
   if(m_options.orientation & REVERSE) {
     std::string rquery(query.seq() + 1, query.len());
     reverse_complement(rquery);
-    auto append_matches = [&](const mummer::match_t& m) {
-      bwd_matches.push_back({ m.ref + 1, m.query + 1, m.len });
-    };
-    switch(m_options.match) {
-    case MUM: m_sa.findMUM_each(rquery, m_options.min_len, false, append_matches); break;
-    case MUMREFERENCE: m_sa.findMAM_each(rquery, m_options.min_len, false, append_matches); break;
-    case MAXMATCH: m_sa.findMEM_each(rquery, m_options.min_len, false, append_matches); break;
-    }
-    cluster_dir = postnuc::REVERSE_CHAR;
-    m_clusterer.Cluster_each_long(bwd_matches.data(), bwd_matches.size() - 1, append_cluster);
+    cluster_matches(rquery.c_str(), rquery.size(), postnuc::REVERSE_CHAR);
   }
   merger.processSyntenys_long_each(syntenys, query, alignments);
 }

@@ -92,12 +92,12 @@ int ClusterMatches::Cluster_each(Match_t * A, UnionFind& UF, int N, Output out) 
   //  Process matches  A [1 .. N]  and output them after
   //  a line containing  label .
 
-  //  Use Union-Find to create connected-components based on
-  //  separation and similar diagonals between matches
-  UF.reset(N);
-
   std::sort(A + 1, A + N + 1, By_Start2);
   N = Filter_Matches (A + 1, N);
+
+  //  Use Union-Find to create connected-components based on
+  //  separation and similar diagonals between the remaining matches.
+  UF.reset(N);
 
   for  (int i = 1;  i < N;  i ++) {
     long int i_end  = A [i] . Start2 + A [i] . Len;
@@ -139,12 +139,12 @@ int ClusterMatches::Cluster_each_long(Match_t * A, int N, Output out) const {
   //  Process matches  A [1 .. N]  and output them after
   //  a line containing  label .
 
-  //  Use Union-Find to create connected-components based on
-  //  separation and similar diagonals between matches
-  DisjointSets UF(N + 1);
-
   openmp_qsort(A + 1, A + N + 1, By_Start2);
   N = Filter_Matches (A + 1, N);
+
+  //  Use Union-Find to create connected-components based on
+  //  separation and similar diagonals between the remaining matches.
+  DisjointSets UF(N + 1);
 
 //#pragma omp parallel for schedule(dynamic)
   for  (int i = 1;  i < N;  i ++) {
